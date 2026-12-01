@@ -26,7 +26,7 @@ export const config = {
   geminiApiKey: process.env.GEMINI_API_KEY,
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   geminiModels: list(process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
-    process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemma-4-31b-it,gemini-3.1-flash-lite,gemma-4-26b-a4b-it,gemini-3.5-flash"),
+    process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-flash-lite-latest,gemma-4-31b-it,gemma-4-26b-a4b-it,gemini-3.5-flash"),
   // Paid backup models through Vercel AI Gateway: OFF unless listed here (needs a card on the Vercel account).
   gatewayModels: !process.env.AI_GATEWAY_MODELS || process.env.AI_GATEWAY_MODELS === "off" ? [] : list(process.env.AI_GATEWAY_MODELS),
   // AI wording of replies doubles the AI calls per reply. Off by default to save free quota: the fixed,
