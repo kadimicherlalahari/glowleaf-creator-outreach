@@ -21,16 +21,19 @@ export const config = {
   // Gmail OAuth
   googleClientId: process.env.GOOGLE_CLIENT_ID,
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
-  // AI: Gemini models first (each has its own quota), then Vercel AI Gateway models (other providers).
+  // AI: free-tier models on the Gemini API only. Each model has its own free quota, so when one runs out
+  // or is overloaded the next one is tried. Gemma models are Google's open models on the same free API key.
   geminiApiKey: process.env.GEMINI_API_KEY,
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   geminiModels: list(process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
-    process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash"),
-  // "off" disables the gateway. On Vercel it signs in automatically (OIDC); elsewhere set AI_GATEWAY_API_KEY.
-  gatewayModels: process.env.AI_GATEWAY_MODELS === "off" ? [] :
-    list(process.env.AI_GATEWAY_MODELS ?? "anthropic/claude-haiku-5.5,openai/gpt-4.1-mini"),
+    process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemma-4-31b-it,gemini-3.1-flash-lite,gemma-4-26b-a4b-it,gemini-3.5-flash"),
+  // Paid backup models through Vercel AI Gateway: OFF unless listed here (needs a card on the Vercel account).
+  gatewayModels: !process.env.AI_GATEWAY_MODELS || process.env.AI_GATEWAY_MODELS === "off" ? [] : list(process.env.AI_GATEWAY_MODELS),
+  // AI wording of replies doubles the AI calls per reply. Off by default to save free quota: the fixed,
+  // pre-approved templates are used instead. AI still reads every reply. Set AI_DRAFTS=on to enable.
+  aiDrafts: process.env.AI_DRAFTS === "on",
   aiTimeoutMs: num(process.env.AI_TIMEOUT_MS, 12_000), // per model attempt
-  aiWaitMinutes: num(process.env.AI_WAIT_MINUTES, 5),   // wait this long for any model before using the rule-based reader
+  aiWaitMinutes: num(process.env.AI_WAIT_MINUTES, 2),   // wait this long for any model before using the rule-based reader
   // Timers (minutes; decimals allowed for testing)
   reminderAfterMin: num(process.env.REMINDER_AFTER_MINUTES, 30),
   noResponseAfterMin: num(process.env.NO_RESPONSE_AFTER_MINUTES, 45), // counted from the reminder

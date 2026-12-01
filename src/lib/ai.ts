@@ -2,9 +2,9 @@
 // It never sees the maximum fee and never decides anything: see negotiation.ts.
 //
 // Models are tried in order until one answers (see modelChain()):
-//   1. the Gemini models in GEMINI_MODEL + GEMINI_FALLBACK_MODELS (each has its own quota),
-//   2. the Vercel AI Gateway models in AI_GATEWAY_MODELS (other providers, e.g. Claude or GPT),
-//   3. if every model fails, the caller waits a few minutes and finally uses ruleBasedAnalysis().
+//   1. the free-tier Gemini / Gemma models in GEMINI_MODEL + GEMINI_FALLBACK_MODELS (each has its own quota),
+//   2. only if AI_GATEWAY_MODELS is set: paid Vercel AI Gateway models (off by default),
+//   3. if every model fails, the caller waits a couple of minutes and finally uses ruleBasedAnalysis().
 // A model that is over quota, overloaded or gone is skipped for a while ("cooldown"), so one bad
 // model does not slow down every reply.
 import "server-only";
@@ -61,7 +61,8 @@ export function classifyFailure(status: number, message: string): FailureKind {
 
 function cooldownMs(kind: FailureKind, message: string) {
   switch (kind) {
-    case "rate": return /per ?day|PerDay|daily/i.test(message) ? 30 * 60_000 : 60_000;
+    // A used-up daily free quota does not come back for hours: don't keep asking.
+    case "rate": return /per ?day|PerDay|daily/i.test(message) ? 2 * 60 * 60_000 : 60_000;
     case "busy": return 30_000;
     case "auth": return 15 * 60_000;
     case "gone": return 6 * 60 * 60_000;
@@ -89,13 +90,15 @@ const geminiClient = () => (gemini ??= new GoogleGenAI({ apiKey: config.geminiAp
 
 async function callGemini(model: string, prompt: string, schema: object | undefined, temperature: number) {
   try {
+    // Gemma models don't take a JSON schema; the prompt asks for JSON only and parseAnalysis() reads it.
+    const jsonMode = !!schema && !/^gemma/i.test(model);
     const res = await geminiClient().models.generateContent({
       model,
       contents: prompt,
       config: {
         temperature,
         abortSignal: AbortSignal.timeout(config.aiTimeoutMs),
-        ...(schema ? { responseMimeType: "application/json", responseJsonSchema: schema } : {}),
+        ...(jsonMode ? { responseMimeType: "application/json", responseJsonSchema: schema } : {}),
       },
     });
     return res.text ?? "";
@@ -255,7 +258,7 @@ const ACTION_GUIDE: Record<Action, string> = {
 
 /** Asks the AI for a short email body. Returns null on any problem so the caller uses the template. */
 export async function draftReply(p: { action: Action; brief: Brief; fee: number; creatorMessage: string }): Promise<string | null> {
-  if (!modelChain().length) return null;
+  if (!config.aiDrafts || !modelChain().length) return null;
   const prompt = `Write a short, warm, professional email reply from the ${config.brand} partnerships team to creator ${p.brief.name}.
 Brief: campaign "${p.brief.campaign}"; deliverables: ${p.brief.deliverables}; post deadline: ${p.brief.post_deadline}.
 Fee to use: ${p.fee} ${config.currency}.

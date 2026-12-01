@@ -300,7 +300,7 @@ async function handleReply(email: Record<string, unknown>) {
     const safe = !!draft && draftIsSafe(draft, d.action, fee, brief);
     body = safe ? draft : actionTemplate(d.action, brief, fee, config.currency);
     // Recorded so the dashboard and the test evaluator can tell AI wording from the safe template.
-    bodySource = `${d.action}: ${safe ? "AI draft" : draft ? "template (AI draft failed the safety check)" : "template (AI unavailable)"}`;
+    bodySource = `${d.action}: ${safe ? "AI draft" : draft ? "template (AI draft failed the safety check)" : config.aiDrafts ? "template (AI unavailable)" : "template"}`;
   }
 
   await sql.begin(async (tx) => {
