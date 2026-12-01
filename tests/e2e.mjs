@@ -12,7 +12,7 @@ const db = await startDb();
 const server = spawn("npx", ["next", "start", "-p", String(PORT)], {
   env: {
     ...process.env, DATABASE_URL: db.url, EMAIL_MODE: "log", ALLOW_TEST_INBOUND: "true", APP_URL: BASE,
-    CRON_SECRET: "e2e-secret", GEMINI_API_KEY: "", DB_POOL_MAX: "1" /* PGlite is single-session */, REMINDER_AFTER_MINUTES: "0.3", NO_RESPONSE_AFTER_MINUTES: "0.3", REPORT_AFTER_MINUTES: "2.5",
+    CRON_SECRET: "e2e-secret", GEMINI_API_KEY: "", AI_GATEWAY_MODELS: "off", DB_POOL_MAX: "1" /* PGlite is single-session */, REMINDER_AFTER_MINUTES: "0.3", NO_RESPONSE_AFTER_MINUTES: "0.3", REPORT_AFTER_MINUTES: "2.5",
   },
   stdio: ["ignore", "pipe", "pipe"],
   detached: true, // own process group, so the whole server (not just npx) is stopped at the end

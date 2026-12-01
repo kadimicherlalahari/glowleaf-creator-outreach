@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:integration && npm run test:functional",
     "test:unit": "node -C react-server --import tsx --test tests/unit.test.ts tests/validation-matrix.test.ts tests/ai-chain.test.ts",
-    "test:integration": "node -C react-server --import tsx --test tests/integration.test.ts",
+    "test:integration": "node -C react-server --import tsx --test tests/integration.test.ts tests/wake.test.ts",
     "test:functional": "node -C react-server --import tsx --test tests/functional.test.ts",
     "test:e2e": "next build && node tests/e2e.mjs",
     "test:perf": "node -C react-server --import tsx tests/performance.mjs",
