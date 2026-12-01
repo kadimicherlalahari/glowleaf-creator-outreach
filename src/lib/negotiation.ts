@@ -4,7 +4,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { config } from "./config";
 import { sql, logEvent, loadInvitation, type Invitation } from "./db";
-import { analyzeReply, draftReply, ruleBasedAnalysis, isRateLimit, OPT_OUT_RE, RIGHTS_RE, type Analysis } from "./ai";
+import { analyzeReply, draftReply, ruleBasedAnalysis, isRateLimit, requestedRight, OPT_OUT_RE, RIGHTS_RE, type Analysis } from "./ai";
 
 class RateLimited extends Error {}
 import { actionTemplate, baseSubject, escalationEmail, type Action, type Brief } from "./templates";
@@ -13,6 +13,7 @@ import { mailboxKey } from "./validate";
 export type NegotiationState = {
   status: string; current_offer: number; standard_fee: number; max_fee: number;
   final_offer_made: boolean; clarification_asked: boolean; deliverables: string; rightsApproved: boolean;
+  rightsRejected?: boolean;         // the manager already turned down a rights request for this invitation
 };
 
 export type Decision = {
@@ -42,10 +43,15 @@ export function decide(s: NegotiationState, a: Analysis, message: string): Decis
     return { ...base, status: "DECLINED", doNotContact: true, note: "Creator asked not to be contacted. All contact stopped." };
   }
 
-  // 2. Exclusivity / usage rights not in the brief -> manager.
-  const rightsWord = message.match(RIGHTS_RE)?.[0];
+  // 2. Exclusivity / usage rights not in the brief -> manager. Mentions that turn the right down
+  //    ("without exclusivity", "I don't need exclusivity") are not requests.
+  const rightsWord = requestedRight(message);
   const regexRights = !!rightsWord && !s.deliverables.toLowerCase().includes(rightsWord.toLowerCase().slice(0, 6));
   if (!s.rightsApproved && (a.intent === "RIGHTS_REQUEST" || a.rights_requested || regexRights)) {
+    if (s.rightsRejected) {
+      // The manager already said no: don't ask them again, restate the offer under the original brief.
+      return { ...base, action: "RIGHTS_DECLINED", note: "Creator asked again for terms the manager already rejected; restated the offer under the original brief." };
+    }
     const detail = a.rights_detail || rightsWord || "rights not covered by the brief";
     return { ...base, status: "ESCALATED", action: "HOLD_ESCALATION", escalate: `Creator requested ${detail}`, note: `Escalated: ${detail}` };
   }
@@ -135,6 +141,20 @@ export async function ingestInbound(m: Ingest): Promise<"stored" | "duplicate" |
     join batches b on b.id = i.batch_id
     join creators c on c.batch_id = i.batch_id and c.creator_id = i.creator_id
     where b.status = 'ACTIVE'`;
+  // A reply in the email thread of a campaign that has already been reported belongs to that old campaign,
+  // even if the same creator and invite ID are in a newer upload: keep it out of the new negotiation.
+  if (threadId && !active.some((c) => c.gmail_thread_id === threadId)) {
+    const [old] = await sql`select i.id, i.batch_id, i.invite_id from invitations i join batches b on b.id = i.batch_id
+                            where i.gmail_thread_id = ${threadId} and b.status <> 'ACTIVE' order by b.created_at desc limit 1`;
+    if (old) {
+      const [row] = await sql`
+        insert into emails (batch_id, invitation_id, direction, kind, to_email, from_email, subject, body, status, gmail_message_id, provider_id)
+        values (${old.batch_id}, ${old.id}, 'IN', 'REPLY', 'inbox', ${from}, ${m.subject}, ${stripQuoted(m.body)}, 'IGNORED', ${m.externalId}, ${m.messageId ?? null})
+        on conflict (gmail_message_id) do nothing returning id`;
+      if (row) await logEvent(`Reply from ${from} about ${old.invite_id} not processed: that campaign has already been reported.`, { batchId: old.batch_id, invitationId: old.id, level: "warn" });
+      return row ? "ignored" : "duplicate";
+    }
+  }
   const candidates = active.filter((c) => mailboxKey(c.email) === fromKey || (threadId && c.gmail_thread_id === threadId));
   if (!candidates.length) return "unmatched";
 
@@ -161,7 +181,7 @@ export async function ingestInbound(m: Ingest): Promise<"stored" | "duplicate" |
   // A duplicate is the same text again before the app has answered (a re-sent or re-delivered email).
   // Repeating yourself after the app replied ("still 40000") is a new message.
   const [dupe] = await sql`select 1 from emails e where e.invitation_id = ${inv.id} and e.direction = 'IN'
-                           and e.body_hash = ${hash} and e.status in ('RECEIVED','PROCESSING','PROCESSED')
+                           and e.body_hash = ${hash} and e.status in ('RECEIVED','PROCESSING','PROCESSED','WAITING')
                            and e.created_at > coalesce((select max(o.created_at) from emails o where o.invitation_id = ${inv.id}
                              and o.direction = 'OUT' and o.kind in ('INVITE','REMINDER','NEGOTIATION')), '-infinity'::timestamptz)`;
   const [row] = await sql`
@@ -205,8 +225,8 @@ export async function processInbound(budgetMs = 30_000) {
         await sql`update emails set status = 'RECEIVED', attempts = attempts - 1, next_attempt_at = now() + interval '30 seconds' where id = ${email.id}`;
         await sql`update emails set next_attempt_at = greatest(next_attempt_at, now() + interval '30 seconds')
                   where direction = 'IN' and status = 'RECEIVED'`;
-        const [warned] = await sql`select 1 from events where message like 'Gemini rate limit%' and created_at > now() - interval '10 minutes'`;
-        if (!warned) await logEvent("Gemini rate limit reached: replies are waiting a moment instead of using the simpler fallback reader.", { level: "warn" });
+        const [warned] = await sql`select 1 from events where message like 'AI models busy%' and created_at > now() - interval '10 minutes'`;
+        if (!warned) await logEvent(`AI models busy or over quota (Gemini and backups): replies wait up to ${config.aiWaitMinutes} minutes before the simpler rule-based reader is used. ${String(err.message).slice(0, 300)}`, { level: "warn" });
         break;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -237,26 +257,33 @@ async function handleReply(email: Record<string, unknown>) {
     return done("Opt-out request: contact stopped.");
   }
   if (["CONFIRMED", "DECLINED"].includes(inv.status) || inv.do_not_contact) return done(`Invitation already ${inv.status}; no action.`);
-  if (inv.status === "ESCALATED") return done("Awaiting manager decision; no automatic reply.");
+  if (inv.status === "ESCALATED") {
+    // Keep it for later: once the manager decides, it is processed like any other reply (see decideEscalation).
+    await sql`update emails set status = 'WAITING', ai_summary = 'Held until the manager decides on the escalation.' where id = ${email.id as string}`;
+    return;
+  }
 
-  // Interpret the reply. Gemini errors are retried twice, then the rule-based reader is used.
+  // Interpret the reply. If every AI model is busy or over quota we wait (up to aiWaitMinutes);
+  // other AI errors are retried twice. After that the rule-based reader is used.
   let analysis: Analysis;
   try {
     analysis = await analyzeReply({ brief: briefOf(inv), currentOffer: inv.current_offer, thread: await threadText(inv.id, email.id as string), message });
   } catch (err) {
-    // Rate limited: wait for Gemini (up to 10 minutes) rather than degrade to the rule-based reader.
+    // Busy / over quota everywhere: wait for a model rather than degrade to the rule-based reader.
     const ageMin = (Date.now() - new Date(email.created_at as string).getTime()) / 60000;
-    if (isRateLimit(err) && ageMin < 10) throw new RateLimited(String((err as Error).message ?? err));
+    if (isRateLimit(err) && ageMin < config.aiWaitMinutes) throw new RateLimited(String((err as Error).message ?? err));
     if (Number(email.attempts) < 3 && !isRateLimit(err)) throw err;
     analysis = ruleBasedAnalysis(message, inv.current_offer);
-    await logEvent(`${inv.invite_id}: Gemini unavailable, used rule-based reading.`, { batchId: inv.batch_id, invitationId: inv.id, level: "warn" });
+    await logEvent(`${inv.invite_id}: AI unavailable, used rule-based reading. ${String((err as Error)?.message ?? err).slice(0, 300)}`, { batchId: inv.batch_id, invitationId: inv.id, level: "warn" });
   }
 
-  const [approved] = await sql`select 1 from escalations where invitation_id = ${inv.id} and status = 'APPROVED'`;
+  const decided = await sql`select status from escalations where invitation_id = ${inv.id} and status in ('APPROVED', 'REJECTED')`;
+  const approved = decided.some((e) => e.status === "APPROVED");
+  const rejected = decided.some((e) => e.status === "REJECTED");
   const d = decide({
     status: inv.status, current_offer: inv.current_offer, standard_fee: inv.standard_fee, max_fee: inv.max_fee,
     final_offer_made: inv.final_offer_made, clarification_asked: inv.clarification_asked,
-    deliverables: inv.deliverables, rightsApproved: !!approved,
+    deliverables: inv.deliverables, rightsApproved: approved, rightsRejected: rejected,
   }, analysis, message);
 
   // Hard guarantees, independent of decide(): never above max, agreed fee only when confirmed.
@@ -294,7 +321,7 @@ async function handleReply(email: Record<string, unknown>) {
                        'QUEUED')`;
     }
     await tx`update emails set status = 'PROCESSED', processed_at = now(),
-             ai_summary = ${`${analysis.intent}${analysis.fee ? ` ${analysis.fee}` : ""} (${analysis.source}): ${analysis.summary}`} where id = ${email.id as string}`;
+             ai_summary = ${`${analysis.intent}${analysis.fee ? ` ${analysis.fee}` : ""} (${analysis.source}${analysis.model ? `, ${analysis.model}` : ""}): ${analysis.summary}`} where id = ${email.id as string}`;
     await tx`insert into events (batch_id, invitation_id, level, message)
              values (${inv.batch_id}, ${inv.id}, ${d.escalate ? "warn" : "info"}, ${`${inv.invite_id}: ${d.note}`})`;
   });

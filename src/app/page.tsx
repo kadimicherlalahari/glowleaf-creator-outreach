@@ -301,6 +301,15 @@ function ActionPoints({ data, now, reload }: { data: Data; now: number; reload: 
   const todo: React.ReactNode[] = [];
   if (!data.gmail.connected) todo.push(
     <div key="gmail" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">Gmail is not connected, so nothing can be sent. <a className="font-medium underline" href="/api/auth/google">Connect Gmail</a></div>);
+  // Google ends the connection 7 days after it was made while the OAuth app is in Testing mode.
+  const gmailLeftH = data.gmail.connected && data.gmail.expiresAt ? (new Date(data.gmail.expiresAt).getTime() - now) / 3600_000 : Infinity;
+  if (gmailLeftH < 48) todo.push(
+    <div key="gmail-expiry" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">
+      {gmailLeftH > 0
+        ? <>Google will end the Gmail connection in about <b>{Math.max(1, Math.round(gmailLeftH))} hour(s)</b> ({new Date(data.gmail.expiresAt).toLocaleString()}). </>
+        : <>The Gmail connection is over 7 days old and Google has probably ended it, so emails may stop. </>}
+      <a className="font-medium underline" href="/api/auth/google">Reconnect Gmail</a> before your next run.
+    </div>);
   if (data.invalid) todo.push(
     <div key="invalid" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm"><b>“{data.invalid.filename}” was rejected</b> with {data.invalid.errors.length} problem(s). No creators were contacted. Fix the file (details below) and upload it again.</div>);
   if (data.failedEmails > 0) todo.push(

@@ -11,7 +11,7 @@
     "db:local": "node scripts/local-db.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:integration && npm run test:functional",
-    "test:unit": "node -C react-server --import tsx --test tests/unit.test.ts tests/validation-matrix.test.ts",
+    "test:unit": "node -C react-server --import tsx --test tests/unit.test.ts tests/validation-matrix.test.ts tests/ai-chain.test.ts",
     "test:integration": "node -C react-server --import tsx --test tests/integration.test.ts",
     "test:functional": "node -C react-server --import tsx --test tests/functional.test.ts",
     "test:e2e": "next build && node tests/e2e.mjs",
@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@vercel/oidc": "^5.0.0",
     "next": "16.4.6",
     "postgres": "^4.2.0",
     "react": "19.3.0",

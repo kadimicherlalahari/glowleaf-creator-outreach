@@ -127,7 +127,7 @@ export async function processOutbox(budgetMs = 40_000) {
                   next_attempt_at = now() + make_interval(secs => ${backoffSec}) where id = ${row.id}`;
       }
     }
-    if (config.emailMode === "resend") await sleep(config.sendDelayMs);
+    if (config.emailMode !== "log") await sleep(config.sendDelayMs);
   }
   return sent;
 }

@@ -61,6 +61,8 @@ export function reportReason(r: {
   const offer = `${currency} ${Number(r.current_offer).toLocaleString("en-IN")}`;
   if (r.status === "ESCALATED") return "Asked for terms outside the brief; your decision is still pending.";
   if (r.do_not_contact) return "Asked not to be contacted again.";
+  // PENDING at report time means the invitation email itself could not be sent.
+  if (r.status === "PENDING") return "The invitation email could not be delivered, so the creator was never contacted (see failed emails on the dashboard).";
   if (["NEGOTIATING", "INVITED", "PENDING"].includes(r.status)) {
     return r.replied ? `Conversation still open at report time; no confirmation received (last offer ${offer}).`
       : r.reminder_sent_at ? "No reply to the invitation or the reminder." : "No reply to the invitation.";
@@ -129,7 +131,10 @@ export async function decideEscalation(escalationId: number, approve: boolean, n
       body: decisionEmail(approve, inv, inv.current_offer, config.currency, esc.reason.replace(/^Creator requested /, ""), note),
     });
   }
-  await logEvent(`${inv.invite_id}: manager ${approve ? "APPROVED" : "REJECTED"} "${esc.reason}". Negotiation continues.`, { batchId: inv.batch_id, invitationId: inv.id });
+  // Replies that arrived while the manager was deciding are now processed like any other reply.
+  const held = await sql`update emails set status = 'RECEIVED', next_attempt_at = now(), ai_summary = null
+                         where invitation_id = ${inv.id} and direction = 'IN' and status = 'WAITING' returning id`;
+  await logEvent(`${inv.invite_id}: manager ${approve ? "APPROVED" : "REJECTED"} "${esc.reason}". Negotiation continues.${held.length ? ` ${held.length} reply(ies) received meanwhile will be answered now.` : ""}`, { batchId: inv.batch_id, invitationId: inv.id });
   return { ok: true as const };
 }
 

@@ -60,6 +60,11 @@ async function accessToken() {
   return t.access_token;
 }
 
+/** Gmail's "slow down" / "sending limit reached" errors (sent as 403 or 429). */
+export function isGmailLimit(message: string) {
+  return /rateLimitExceeded|userRateLimitExceeded|dailyLimitExceeded|quotaExceeded|sending limit|rate limit|limit exceeded|RESOURCE_EXHAUSTED/i.test(message);
+}
+
 class GmailError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
@@ -69,12 +74,20 @@ async function gmailFetch(token: string, path: string, init?: RequestInit) {
     ...init,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
-  if (!res.ok) throw new GmailError(`Gmail API ${res.status}: ${(await res.text()).slice(0, 200)}`, res.status);
+  if (!res.ok) throw new GmailError(`Gmail API ${res.status}: ${(await res.text()).slice(0, 500)}`, res.status);
   return res.json();
 }
 
+/**
+ * While the Google OAuth app is in "Testing" mode, Google revokes the connection 7 days after it was made.
+ * connectedAt / expiresAt let the dashboard warn before that happens.
+ */
 export async function gmailStatus() {
-  return { connected: !!(await getSetting("gmail_refresh_token")), email: await getSetting("gmail_email") };
+  const [row] = await sql`select value, updated_at from settings where key = 'gmail_refresh_token'`;
+  const connected = !!row?.value;
+  const connectedAt = connected ? new Date(row.updated_at).toISOString() : null;
+  const expiresAt = connectedAt ? new Date(new Date(connectedAt).getTime() + 7 * 24 * 3600_000).toISOString() : null;
+  return { connected, email: await getSetting("gmail_email"), connectedAt, expiresAt };
 }
 
 // ---------------- Sending ----------------
@@ -129,8 +142,9 @@ export async function sendViaGmail(m: GmailSend): Promise<SendOutcome> {
     return { ok: true, id: sent.id, threadId: sent.threadId, messageId };
   } catch (err) {
     const status = err instanceof GmailError ? err.status : 0;
-    // 400/403/404 won't succeed on retry; 401 (token), 429 and 5xx might.
-    const permanent = [400, 403, 404].includes(status);
+    // 400/403/404 won't succeed on retry; 401 (token), 429 and 5xx might. Gmail also reports its
+    // rate and sending limits as 403, and those do clear with time, so they are retried with backoff.
+    const permanent = [400, 403, 404].includes(status) && !isGmailLimit((err as Error).message);
     return { ok: false, error: (err as Error).message, permanent };
   }
 }

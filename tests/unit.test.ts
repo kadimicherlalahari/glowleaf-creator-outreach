@@ -4,8 +4,9 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { validateWorkbook, mailboxKey, parseDate, isEmail } from "../src/lib/validate";
 import { decide, draftIsSafe, stripQuoted, type NegotiationState } from "../src/lib/negotiation";
-import { ruleBasedAnalysis, parseFeeFromText, type Analysis } from "../src/lib/ai";
-import { reportLines, reportStatus } from "../src/lib/workflow";
+import { ruleBasedAnalysis, parseFeeFromText, parseFeesFromText, requestedRight, classifyFailure, parseAnalysis, type Analysis } from "../src/lib/ai";
+import { isGmailLimit } from "../src/lib/gmail";
+import { reportLines, reportStatus, reportReason } from "../src/lib/workflow";
 import { inviteEmail, baseSubject, actionTemplate } from "../src/lib/templates";
 import { workbook, validWorkbook, CREATOR_HEADER, INVITATION_HEADER, futureDate } from "./helpers/workbook.mjs";
 
@@ -245,5 +246,118 @@ describe("emails and report format", () => {
   test("mid-conversation at report time counts as DECLINED", () => {
     assert.equal(reportStatus("NEGOTIATING", true), "DECLINED");
     assert.equal(reportStatus("INVITED", false), "NO_RESPONSE");
+  });
+});
+
+// ---------------- Fixes found by the gap review (Dec 2026) ----------------
+
+describe("rule-based reader: negations and counter-offers", () => {
+  // [message, current offer, expected intent, expected fee (undefined = don't check)]
+  const cases: [string, number, string, number | null | undefined][] = [
+    ["Not ok with 10000, I need 15000", 10000, "COUNTER", 15000],
+    ["No deal at 10000. I want 15000", 10000, "COUNTER", 15000],
+    ["I can't do 10000, can you do 15000?", 10000, "COUNTER", 15000],
+    ["10000 is too low, sorry", 10000, "COUNTER", null],
+    ["That doesn't work for me", 10000, "COUNTER", null],
+    ["Ok, but can you do better?", 10000, "COUNTER", null],
+    ["I'll pass unless you can do 15000", 10000, "COUNTER", 15000],
+    ["Sorry, can't do it.", 10000, "DECLINE", undefined],
+    ["I won't be able to take this on", 10000, "DECLINE", undefined],
+    ["No problem, I accept 10000", 10000, "ACCEPT", 10000],
+    ["Yes! Looking forward to creating more content", 10000, "ACCEPT", 10000],
+    ["I'd be delighted to collaborate", 10000, "ACCEPT", 10000],
+    ["I'll accept your final offer", 17500, "ACCEPT", 17500],
+    ["Alright, deal at 32500", 30000, "ACCEPT", 32500],
+    ["हाँ, ठीक है", 10000, "ACCEPT", 10000],
+    ["Ok, without exclusivity then. I accept 10000", 10000, "ACCEPT", 10000],
+    ["Sure, 15000 then", 10000, "ACCEPT", 15000],
+  ];
+  for (const [msg, cur, intent, fee] of cases) {
+    test(`"${msg}" (offer ${cur}) -> ${intent}${fee !== undefined ? ` ${fee}` : ""}`, () => {
+      const a = ruleBasedAnalysis(msg, cur);
+      assert.equal(a.intent, intent);
+      if (fee !== undefined) assert.equal(a.fee, fee);
+    });
+  }
+  test("reads every amount in a reply", () => {
+    assert.deepEqual(parseFeesFromText("not 10,000 but 15k or 1.2 lakh"), [10000, 15000, 120000]);
+  });
+  test("a rejected amount is never confirmed (end to end through decide)", () => {
+    const st = { status: "INVITED", current_offer: 10000, standard_fee: 10000, max_fee: 20000, final_offer_made: false,
+      clarification_asked: false, deliverables: "1 reel", rightsApproved: false };
+    for (const msg of ["Not ok with 10000, I need 15000", "No deal at 10000. I want 15000", "10000 doesn't work"]) {
+      const d = decide(st, ruleBasedAnalysis(msg, 10000), msg);
+      assert.notEqual(d.status, "CONFIRMED", msg);
+    }
+  });
+});
+
+describe("rights requests vs turning rights down", () => {
+  const requests = ["I need 3 months exclusivity", "Happy at 8000 but I want usage rights", "Can we add whitelisting?", "Exclusivity is a must for me"];
+  const notRequests = ["Ok, without exclusivity then. I accept 10000", "I don't need any exclusivity, 10000 is fine", "No exclusivity needed, deal",
+    "Forget the exclusivity, I accept 8000", "Exclusivity is not needed, I accept", "Fine, let's drop the usage rights"];
+  for (const m of requests) test(`request: "${m}"`, () => assert.ok(requestedRight(m)));
+  for (const m of notRequests) test(`not a request: "${m}"`, () => assert.equal(requestedRight(m), null));
+
+  const state = (o: Partial<NegotiationState> = {}): NegotiationState => ({
+    status: "NEGOTIATING", current_offer: 10000, standard_fee: 10000, max_fee: 14000, final_offer_made: false,
+    clarification_asked: false, deliverables: "1 reel", rightsApproved: false, ...o,
+  });
+  const an = (intent: Analysis["intent"], fee: number | null = null): Analysis =>
+    ({ intent, fee, rights_requested: false, rights_detail: null, summary: "", source: "gemini" });
+
+  test("accepting without exclusivity confirms instead of escalating", () => {
+    const d = decide(state(), an("ACCEPT", 10000), "Ok, without exclusivity then. I accept 10000");
+    assert.equal(d.status, "CONFIRMED");
+    assert.equal(d.escalate, null);
+  });
+  test("asking for exclusivity still escalates", () => {
+    const d = decide(state(), an("ACCEPT", 10000), "I accept 10000 but need 3 months exclusivity");
+    assert.equal(d.status, "ESCALATED");
+  });
+  test("asking again after the manager rejected: polite no, not a second escalation", () => {
+    const d = decide(state({ rightsRejected: true }), an("RIGHTS_REQUEST"), "I really need exclusivity though");
+    assert.equal(d.action, "RIGHTS_DECLINED");
+    assert.equal(d.escalate, null);
+    assert.equal(d.status, "NEGOTIATING");
+  });
+  test("after a rejection, conceding and accepting confirms", () => {
+    const d = decide(state({ rightsRejected: true }), an("ACCEPT", 10000), "Fine, no exclusivity. I accept 10000");
+    assert.equal(d.status, "CONFIRMED");
+  });
+  test("the RIGHTS_DECLINED template restates the fee and promises nothing", () => {
+    const body = actionTemplate("RIGHTS_DECLINED", { name: "A", campaign: "Glow", deliverables: "1 reel", post_deadline: D }, 10000, "INR");
+    assert.match(body, /INR 10,000/);
+    assert.doesNotMatch(body, /exclusiv/i);
+  });
+});
+
+describe("error classification", () => {
+  test("AI failures", () => {
+    assert.equal(classifyFailure(429, "RESOURCE_EXHAUSTED: quota"), "rate");
+    assert.equal(classifyFailure(503, "UNAVAILABLE high demand"), "busy");
+    assert.equal(classifyFailure(0, "This operation was aborted"), "busy");
+    assert.equal(classifyFailure(402, "insufficient_funds"), "auth");
+    assert.equal(classifyFailure(404, "model is no longer available"), "gone");
+    assert.equal(classifyFailure(400, "bad request"), "other");
+  });
+  test("model JSON is parsed, with or without code fences", () => {
+    const j = '{"intent":"COUNTER","fee":15000,"rights_requested":false,"rights_detail":null,"summary":"x"}';
+    assert.equal(parseAnalysis(j).fee, 15000);
+    assert.equal(parseAnalysis("```json\n" + j + "\n```").intent, "COUNTER");
+    assert.throws(() => parseAnalysis('{"intent":"MAYBE"}'));
+  });
+  test("Gmail rate and sending limits are recognised (retried, not permanent)", () => {
+    assert.ok(isGmailLimit('Gmail API 403: { "error": { "code": 403, "message": "User-rate limit exceeded", "errors": [{ "reason": "userRateLimitExceeded" }] } }'));
+    assert.ok(isGmailLimit("Gmail API 403: Daily user sending limit exceeded. dailyLimitExceeded"));
+    assert.ok(!isGmailLimit('Gmail API 403: { "error": { "message": "Insufficient Permission", "errors": [{ "reason": "insufficientPermissions" }] } }'));
+  });
+});
+
+describe("report wording", () => {
+  test("an invitation that was never sent says so", () => {
+    const r = { status: "PENDING", replied: false, do_not_contact: false, final_offer_made: false, clarification_asked: false, current_offer: 10000, reminder_sent_at: null };
+    assert.equal(reportStatus("PENDING", false), "NO_RESPONSE");
+    assert.match(reportReason(r, "INR"), /could not be delivered/);
   });
 });

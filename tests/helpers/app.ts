@@ -5,7 +5,7 @@ import { startDb } from "./db.mjs";
 export async function bootApp() {
   const db = await startDb();
   Object.assign(process.env, {
-    DATABASE_URL: db.url, EMAIL_MODE: "log", GEMINI_API_KEY: "", APP_URL: "http://localhost:0",
+    DATABASE_URL: db.url, EMAIL_MODE: "log", GEMINI_API_KEY: "", AI_GATEWAY_MODELS: "off", APP_URL: "http://localhost:0",
     REMINDER_AFTER_MINUTES: "30", NO_RESPONSE_AFTER_MINUTES: "45", REPORT_AFTER_MINUTES: "110",
   });
   const origLog = console.log;

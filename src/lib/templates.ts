@@ -31,7 +31,7 @@ We'd love to hear from you. Please reply to this email to let us know if you're 
 
 export type Action =
   | "COUNTER_OFFER" | "FINAL_OFFER" | "PROPOSE_FEE" | "CONFIRM" | "CLARIFY"
-  | "CLOSE" | "HOLD_ESCALATION" | "ANSWER_QUESTION";
+  | "CLOSE" | "HOLD_ESCALATION" | "ANSWER_QUESTION" | "RIGHTS_DECLINED";
 
 /** Deterministic reply for each negotiation action. */
 export function actionTemplate(action: Action, b: Brief, fee: number, currency: string) {
@@ -51,6 +51,8 @@ export function actionTemplate(action: Action, b: Brief, fee: number, currency: 
       return `Hi ${b.name},\n\nThank you for considering the "${b.campaign}" campaign. We understand this one isn't a fit right now and we'll close the invitation. We hope to work together in the future.${SIGN}`;
     case "HOLD_ESCALATION":
       return `Hi ${b.name},\n\nThank you for your reply. Your request needs a quick review by our team, and we'll get back to you shortly.${SIGN}`;
+    case "RIGHTS_DECLINED":
+      return `Hi ${b.name},\n\nThank you for your reply. Our team has already reviewed your request for extra terms, and unfortunately we can't include them in this campaign.\n\nOur offer remains ${f} under the original brief (${b.deliverables}, post deadline ${b.post_deadline}). Please reply to confirm if you'd like to proceed at ${f}.${SIGN}`;
     case "ANSWER_QUESTION":
       return `Hi ${b.name},\n\nThanks for your question. Here are the campaign details:\nCampaign: ${b.campaign}\nDeliverables: ${b.deliverables}\nPost deadline: ${b.post_deadline}\nFee: ${f}\n\nPlease reply to confirm if you'd like to go ahead at ${f}.${SIGN}`;
   }

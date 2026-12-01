@@ -2,7 +2,7 @@
 
 Upload one Excel workbook → the app validates it, emails every creator, reads their replies from Gmail, negotiates with Gemini's help inside hard business rules, escalates to the manager when needed, and sends one consolidated report within two hours.
 
-Stack: Next.js 16 · Neon Postgres · Gmail API with OAuth (sending and reading replies; Resend optional) · Gemini · SheetJS · Vercel.
+Stack: Next.js 16 · Neon Postgres · Gmail API with OAuth (sending and reading replies; Resend optional) · Gemini, with backup models through Vercel AI Gateway · SheetJS · Vercel.
 
 ## How it works
 
@@ -12,7 +12,7 @@ Stack: Next.js 16 · Neon Postgres · Gmail API with OAuth (sending and reading 
 | Outreach | One email per invitation with campaign, deliverables, deadline and standard fee, sent from the connected Gmail account. Subject: `[INV-001] Glowleaf Skincare collaboration: <campaign>`. Every later email to that creator is sent in the same Gmail conversation, so each creator has one email chain. |
 | Replies | Every minute the inbox is checked for mail from creators. A reply is linked to its invitation by (1) the Gmail conversation, (2) the invite ID anywhere in the subject, brackets optional, or (3) the sender being a creator with only one invitation. Mail from anyone other than the invited creator is ignored, as are duplicate fetches and repeated identical replies. |
 | Negotiation | Gemini only *reads* the reply (intent + fee) and *words* a reply. `src/lib/negotiation.ts → decide()` makes every decision. Gemini never sees `max_fee`; drafts that mention any other amount or extra terms are discarded and a fixed template is used. |
-| Escalation | Exclusivity / usage rights not in the brief → status `ESCALATED`, separate email to the manager, alert on the dashboard with Approve / Reject. The decision is emailed to the creator and negotiation continues. |
+| Escalation | Exclusivity / usage rights not in the brief → status `ESCALATED`, separate email to the manager, alert on the dashboard with Approve / Reject. The decision is emailed to the creator and negotiation continues. Replies that arrive while the manager decides are held and answered after the decision. Turning a right down ("without exclusivity") is not a request; asking again after a rejection gets a polite "no" instead of a second escalation. |
 | Report | At the end of the run (110 minutes, inside the 2-hour window) every `manager_email` in the file gets the report for their own invitations, e.g. `INV-001 \| CONFIRMED \| 12000`. Optional extra recipients typed on the upload page get the full report. |
 
 ### Negotiation rules (enforced in code)
@@ -24,7 +24,9 @@ Stack: Next.js 16 · Neon Postgres · Gmail API with OAuth (sending and reading 
 - "Stop emailing me" / unsubscribe → contact stops immediately, `DECLINED`.
 - At report time: replied but not confirmed → `DECLINED`; never replied → `NO_RESPONSE`; waiting on manager → `ESCALATED`.
 
-Reliability: every outgoing email is stored first (outbox) and sent with up to 5 attempts and backoff (in Resend mode the row id is also the idempotency key). Failed emails appear as a dashboard alert with a Retry button. Background runs use a lease lock so overlapping cron calls don't collide.
+Reliability: every outgoing email is stored first (outbox) and sent with up to 5 attempts and backoff (in Resend mode the row id is also the idempotency key), with a short pause between sends. Gmail's rate and sending limits (403/429) are retried, not treated as permanent. Failed emails appear as a dashboard alert with a Retry button. Background runs use a lease lock so overlapping cron calls don't collide.
+
+AI fallbacks (`src/lib/ai.ts`): each AI call tries `GEMINI_MODEL`, then `GEMINI_FALLBACK_MODELS`, then `AI_GATEWAY_MODELS` (Claude / GPT through Vercel AI Gateway), with a 12 s limit per attempt. A model that is over quota, overloaded or retired is skipped for a while. If every model fails, the reply waits up to `AI_WAIT_MINUTES` (5) and is then read by a rule-based reader that understands negations ("not ok with 10000", "no deal") and never confirms a fee the creator rejected. The model that read each reply is shown in the dashboard activity feed.
 
 ## Setup
 
@@ -45,7 +47,7 @@ Open the app, click **Connect Gmail** (uploads are blocked until Gmail is connec
 
 ### 3. Deploy on Vercel
 1. Push this folder to GitHub and import it in Vercel (or `npx vercel`).
-2. Add every variable from `.env.example` in Vercel → Settings → Environment Variables. Set `APP_URL` to the production URL and a strong `CRON_SECRET`, and keep `ALLOW_TEST_INBOUND=false`. The dashboard has no login: anyone with the URL can open it.
+2. Add every variable from `.env.example` in Vercel → Settings → Environment Variables. Set `APP_URL` to the production URL and a strong `CRON_SECRET`, and keep `ALLOW_TEST_INBOUND=false`. Set `DASHBOARD_PASSWORD` to require a password for the dashboard (without it, anyone with the URL can open it). For the backup AI models, enable AI Gateway in the Vercel dashboard (the deployed app signs in to it automatically).
 3. Add the production callback URL to the Google OAuth client, open the deployed app and click **Connect Gmail**.
 4. Run `npm run db:migrate` once against the Neon database.
 5. **Background runs**: nothing to set up. While a campaign is active the app wakes itself about once a minute (`/api/cron/wake`, see `src/lib/wake.ts`) to read replies, negotiate, send reminders and the final report; the chain starts on upload and stops after the report. If it ever stops early, opening the dashboard restarts it. `vercel.json` adds a once-a-day backup run, and an external scheduler can optionally call `GET <APP_URL>/api/cron/tick` with `Authorization: Bearer <CRON_SECRET>`.

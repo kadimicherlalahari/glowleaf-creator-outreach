@@ -133,3 +133,78 @@ describe("background run", () => {
     assert.equal((await app.sql`select status from emails where id = ${id}`)[0].status, "SENT");
   });
 });
+
+describe("escalations and finished campaigns", () => {
+  const escCreators = [
+    { creator_id: "E1", name: "Esha", email: "esha@example.com", niche: "skin", standard_fee: 10000, max_fee: 12000 },
+    { creator_id: "E2", name: "Farah", email: "farah@example.com", niche: "skin", standard_fee: 10000, max_fee: 12000 },
+  ];
+  const escInvites = [
+    { invite_id: "ES-1", creator_id: "E1", campaign: "Glow", deliverables: "1 reel", post_deadline: D, manager_email: "m1@example.com" },
+    { invite_id: "ES-2", creator_id: "E2", campaign: "Glow", deliverables: "1 reel", post_deadline: D, manager_email: "m1@example.com" },
+  ];
+  let firstBatch = "";
+  const pendingEscalation = async (inviteId: string) =>
+    (await app.sql`select e.id from escalations e where e.invitation_id = ${(await app.inv(inviteId)).id} and e.status = 'PENDING'`)[0];
+
+  test("setup: invites sent", async () => {
+    const r = await app.upload.handleUpload("esc.xlsx", validWorkbook(escCreators, escInvites), "");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    firstBatch = (r as { batchId: string }).batchId;
+    await app.tick();
+    assert.equal((await app.inv("ES-1")).status, "INVITED");
+  });
+
+  test("a reply sent while the manager decides is held, then answered after the decision", async () => {
+    await app.reply("ES-1", "Happy at 10000 but I need 3 months exclusivity");
+    await app.tick();
+    assert.equal((await app.inv("ES-1")).status, "ESCALATED");
+
+    await app.reply("ES-1", "Actually, forget the exclusivity. I accept 10000.");
+    await app.tick();
+    const [held] = await app.sql`select status from emails where direction = 'IN' and body like 'Actually, forget%'`;
+    assert.equal(held.status, "WAITING");
+    assert.equal((await app.inv("ES-1")).status, "ESCALATED", "nothing decided before the manager");
+
+    assert.equal((await app.workflow.decideEscalation((await pendingEscalation("ES-1")).id, false, null)).ok, true);
+    await app.tick();
+    const i = await app.inv("ES-1");
+    assert.equal(i.status, "CONFIRMED");
+    assert.equal(Number(i.agreed_fee), 10000);
+  });
+
+  test("asking again for rejected rights gets a polite no, not a second escalation", async () => {
+    await app.reply("ES-2", "I can do it for 10000 with exclusivity");
+    await app.tick();
+    assert.equal((await app.workflow.decideEscalation((await pendingEscalation("ES-2")).id, false, null)).ok, true);
+    await app.tick();
+    await app.reply("ES-2", "I really need the exclusivity though");
+    await app.tick();
+    const i = await app.inv("ES-2");
+    assert.equal(i.status, "NEGOTIATING");
+    assert.equal((await app.sql`select count(*)::int n from escalations where invitation_id = ${i.id}`)[0].n, 1);
+    const [last] = await app.sql`select body from emails where invitation_id = ${i.id} and direction = 'OUT' order by created_at desc limit 1`;
+    assert.match(last.body, /can't include them/);
+  });
+
+  test("a late reply in a reported campaign's thread does not touch a newer upload with the same invite IDs", async () => {
+    const oldInv = await app.inv("ES-2");
+    await app.sql`update batches set report_due_at = now() where id = ${firstBatch}`;
+    await app.tick();
+    assert.equal((await app.sql`select status from batches where id = ${firstBatch}`)[0].status, "REPORTED");
+
+    const again = await app.upload.handleUpload("esc-again.xlsx", validWorkbook(escCreators, escInvites), "");
+    assert.equal(again.ok, true, JSON.stringify(again));
+    await app.tick();
+
+    const r = await app.negotiation.ingestInbound({
+      externalId: "late-1", from: "farah@example.com", subject: "Re: [ES-2] Glowleaf Skincare collaboration: Glow",
+      body: "Ok fine, I accept 10000", threadId: oldInv.gmail_thread_id,
+    });
+    assert.equal(r, "ignored");
+    const fresh = await app.inv("ES-2");
+    assert.notEqual(fresh.id, oldInv.id);
+    assert.equal(fresh.replied, false);
+    assert.equal(fresh.status, "INVITED");
+  });
+});

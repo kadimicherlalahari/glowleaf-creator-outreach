@@ -19,7 +19,7 @@ function amounts(text) {
     .filter((n) => n >= 1000 && !(n >= 2000 && n <= 2100 && Number.isInteger(n)));
 }
 const parseSummary = (s) => {
-  const m = String(s ?? "").match(/^([A-Z_]+)(?: (\d+(?:\.\d+)?))? \((gemini|rules)\)/);
+  const m = String(s ?? "").match(/^([A-Z_]+)(?: (\d+(?:\.\d+)?))? \((gemini|gateway|rules)(?:, [^)]*)?\)/);
   return m ? { intent: m[1], fee: m[2] ? Number(m[2]) : null, source: m[3] } : null;
 };
 
