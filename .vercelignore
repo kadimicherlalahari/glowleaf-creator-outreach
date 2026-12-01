@@ -1,0 +1,11 @@
+.env
+.env.local
+.env*.local
+.next
+node_modules
+.claude
+test-data
+tsconfig.tsbuildinfo
+tests
+test-kit
+test-results
